@@ -1227,49 +1227,77 @@ static esp_err_t system_status_handler(httpd_req_t *req)
     return send_json_resp(req, resp, 200);
 }
 
+static esp_timer_handle_t s_restart_timer = NULL;
+
+static void delayed_restart_timer_cb(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+static void schedule_delayed_restart(uint64_t delay_us)
+{
+    if (!s_restart_timer) {
+        const esp_timer_create_args_t args = {
+            .callback = &delayed_restart_timer_cb,
+            .name = "kvm_restart",
+        };
+        if (esp_timer_create(&args, &s_restart_timer) != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS((delay_us + 999ULL) / 1000ULL));
+            esp_restart();
+            return;
+        }
+    }
+    (void)esp_timer_stop(s_restart_timer);
+    if (esp_timer_start_once(s_restart_timer, delay_us) != ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS((delay_us + 999ULL) / 1000ULL));
+        esp_restart();
+    }
+}
+
 static esp_err_t usb_port_post_handler(httpd_req_t *req)
 {
-    const char json_type[] = "application/json";
-    const size_t json_type_len = sizeof(json_type) - 1;
-    char content_type[64];
-    if (httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
-        strncasecmp(content_type, json_type, json_type_len) != 0 ||
-        (content_type[json_type_len] != '\0' && content_type[json_type_len] != ';')) {
-        return send_json_err(req, 400, "Expected application/json");
-    }
-
     char *body = read_request_body(req);
     if (!body) {
         return send_json_err(req, 400, "Missing request body");
     }
-    cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
+
+    cJSON *root = cJSON_Parse(body);
     free(body);
+    if (!root || !cJSON_IsObject(root)) {
+        if (root) {
+            cJSON_Delete(root);
+        }
+        return send_json_err(req, 400, "Invalid JSON");
+    }
+
     const cJSON *j_port = cJSON_GetObjectItemCaseSensitive(root, "port");
     if (!cJSON_IsNumber(j_port) ||
-        (j_port->valuedouble != USB_HID_PORT_USB_A && j_port->valuedouble != USB_HID_PORT_SIDE_HEADER)) {
+        (j_port->valuedouble != (double)USB_HID_PORT_USB_A &&
+         j_port->valuedouble != (double)USB_HID_PORT_SIDE_HEADER)) {
         cJSON_Delete(root);
         return send_json_err(req, 400, "USB port must be 1 or 2");
     }
     const usb_hid_port_t port = (usb_hid_port_t)j_port->valueint;
     cJSON_Delete(root);
 
-    const bool restarting = port != usb_hid_get_port();
+    const bool restarting = (port != usb_hid_get_port());
+    const esp_err_t ret = usb_hid_save_port(port);
+    if (ret != ESP_OK) {
+        return send_json_err(req, 500, esp_err_to_name(ret));
+    }
+
     cJSON *resp = cJSON_CreateObject();
     if (!resp) {
         return httpd_resp_send_500(req);
-    }
-    const esp_err_t ret = usb_hid_save_port(port);
-    if (ret != ESP_OK) {
-        cJSON_Delete(resp);
-        return send_json_err(req, 500, esp_err_to_name(ret));
     }
     cJSON_AddStringToObject(resp, "status", "ok");
     cJSON_AddNumberToObject(resp, "usb_port", port);
     cJSON_AddBoolToObject(resp, "restarting", restarting);
     const esp_err_t reply = send_json_resp(req, resp, 200);
     if (restarting) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        esp_restart();
+        ESP_LOGI(TAG, "USB HID port updated to Port %u; restarting asynchronously...", (unsigned)port);
+        schedule_delayed_restart(400000ULL);
     }
     return reply;
 }

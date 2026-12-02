@@ -2601,6 +2601,32 @@ class TestRepoConfigQualityAndMCP(MockServerTestCase):
         self.assertIn(">Flash Firmware</text>", svg)
         self.assertTrue(all(ord(ch) < 128 for ch in svg), "SVG button text must be pure ASCII English")
 
+    def test_usb_hid_dual_port_firmware_and_webui_invariants(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        with open(os.path.join(repo_root, "components", "usb_hid", "include", "usb_hid.h"), "r", encoding="utf-8") as f:
+            hid_h = f.read()
+        self.assertIn("USB_HID_PORT_USB_A = 1", hid_h)
+        self.assertIn("USB_HID_PORT_SIDE_HEADER = 2", hid_h)
+        self.assertIn("usb_hid_get_port", hid_h)
+        self.assertIn("usb_hid_save_port", hid_h)
+
+        with open(os.path.join(repo_root, "components", "usb_hid", "usb_hid.c"), "r", encoding="utf-8") as f:
+            hid_c = f.read()
+        self.assertIn("TINYUSB_PORT_HIGH_SPEED_0, &USB_DWC_HS, 1", hid_c)
+        self.assertIn("TINYUSB_PORT_FULL_SPEED_0, &USB_DWC_FS, 3", hid_c)
+
+        with open(os.path.join(repo_root, "components", "kvm_network", "kvm_network.c"), "r", encoding="utf-8") as f:
+            net_c = f.read()
+        self.assertIn('"/api/v1/hid/port"', net_c)
+        self.assertIn("schedule_delayed_restart(", net_c)
+        self.assertNotIn("cJSON_ParseWithOpts(body, NULL, true)", net_c)
+
+        with open(os.path.join(repo_root, "components", "kvm_network", "webui", "index.html"), "r", encoding="utf-8") as f:
+            webui = f.read()
+        self.assertIn(".btn:disabled{", webui)
+        self.assertIn("`USB: P${port} · ${pillMount}`", webui)
+        self.assertIn("'/api/v1/hid/port'", webui)
+
 
 if __name__ == "__main__":
     unittest.main()

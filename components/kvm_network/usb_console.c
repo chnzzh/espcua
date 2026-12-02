@@ -20,6 +20,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "usb_hid.h"
 #include "wifi_manager.h"
 
 static const char *TAG = "USB_CLI";
@@ -204,6 +205,7 @@ static void print_help(void)
         "  wifi del <ssid>              Delete a saved Wi-Fi profile from NVS\n"
         "  wifi clear                   Clear all saved Wi-Fi profiles from NVS\n"
         "  wifi ap on|off|direct        Control SoftAP ('ESPCUA-Setup' @ 192.168.4.1)\n"
+        "  usb port [1|2]               Show or switch USB HID port (1=USB-A, 2=GPIO26/27)\n"
         "  reboot                       Restart ESP32-P4 firmware\n");
 }
 
@@ -330,6 +332,46 @@ static void handle_command(int argc, char *argv[])
         }
         vTaskDelay(pdMS_TO_TICKS(80));
         esp_restart();
+        return;
+    }
+
+    if (strcmp(argv[0], "usb") == 0) {
+        if (argc == 1 || (argc == 2 && (strcmp(argv[1], "status") == 0 || strcmp(argv[1], "port") == 0))) {
+            usb_hid_port_t cur = usb_hid_get_port();
+            cli_printf("usb_port:    %u (%s)\n",
+                       (unsigned)cur,
+                       cur == USB_HID_PORT_SIDE_HEADER ? "GPIO26/27 FS OTG1.1" : "USB-A HS OTG2.0");
+            cli_printf("usb_mounted: %s\n", usb_hid_is_mounted() ? "yes" : "no");
+            return;
+        }
+        if (argc == 3 && strcmp(argv[1], "port") == 0) {
+            int p = atoi(argv[2]);
+            if ((p != USB_HID_PORT_USB_A && p != USB_HID_PORT_SIDE_HEADER) || argv[2][1] != '\0') {
+                cli_write_str("ERR: Usage: usb port [1|2]\n");
+                return;
+            }
+            usb_hid_port_t target = (usb_hid_port_t)p;
+            bool restarting = (target != usb_hid_get_port());
+            esp_err_t err = usb_hid_save_port(target);
+            if (err != ESP_OK) {
+                cli_printf("ERR: Failed to save USB port (%s)\n", esp_err_to_name(err));
+                return;
+            }
+            if (!restarting) {
+                cli_printf("OK: USB HID Port %u is already active\n", (unsigned)target);
+                return;
+            }
+            cli_printf("OK: Saved USB HID Port %u; rebooting ESP32-P4...\n", (unsigned)target);
+            if (s_active_chan == CLI_CHAN_UART && s_uart_ready) {
+                (void)uart_wait_tx_done(CLI_UART_PORT, CLI_TX_TIMEOUT_TICKS);
+            } else if (s_usj_ready && usb_serial_jtag_is_connected()) {
+                (void)usb_serial_jtag_wait_tx_done(CLI_TX_TIMEOUT_TICKS);
+            }
+            vTaskDelay(pdMS_TO_TICKS(80));
+            esp_restart();
+            return;
+        }
+        cli_write_str("ERR: Usage: usb [status | port [1|2]]\n");
         return;
     }
 

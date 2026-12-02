@@ -33,6 +33,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 10px;border-radius:6px;border:1px solid var(--bd);background:var(--p2);color:var(--tx);font-size:12px;cursor:pointer;user-select:none}
 .btn:hover{background:#1f2b44;border-color:#38496a}
 .btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.5;cursor:not-allowed;pointer-events:none}
 .btn.active{background:rgba(59,130,246,.2);border-color:var(--hi);color:#93c5fd}
 .btn.ok{background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.45);color:#6ee7b7}
 .btn.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.45);color:#fcd34d}
@@ -518,9 +519,10 @@ function renderUsbView() {
  }
  const m = st.usbMounted;
  const mountText = m ? T('已挂载', 'Mounted') : T('未连接主机', 'Unplugged');
+ const pillMount = m ? T('已连接', 'Mounted') : T('未接主机', 'Unplugged');
  su.textContent = hasPort ? `Port ${port} · ${mountText}` : mountText;
  su.className = m ? 'lv-info' : 'lv-warn';
- pu.textContent = hasPort ? `USB: Port ${port}` : `USB: ${mountText}`;
+ pu.textContent = hasPort ? `USB: P${port} · ${pillMount}` : `USB: ${pillMount}`;
  pu.className = 'pill ' + (m ? 'ok' : 'warn');
 }
 function setUsbMounted(m) {
@@ -544,21 +546,37 @@ async function api(url, method = 'GET', body = null, ms = 4000) {
 }
 async function changeUsbPort(port) {
  if (st.usbPortBusy || st.lastSys?.usb_port === port) return;
+ const portDesc = port === 1
+  ? T('Port 1（板载 USB-A / HS OTG）', 'Port 1 (USB-A / HS OTG)')
+  : T('Port 2（GPIO26/27 排针 / FS OTG）', 'Port 2 (GPIO26/27 Header / FS OTG)');
+ if (!confirm(T(`确认切换至 ${portDesc}？设备将立即重启并短暂中断画面与键鼠连接。`, `Switch USB HID to ${portDesc}? The device will restart immediately and briefly interrupt video and HID.`))) return;
+ if (typeof releaseAllInput === 'function') releaseAllInput();
  st.usbPortBusy = true;
  renderUsbView();
  const msg = $('usb-port-message');
- msg.textContent = T(`正在切换至 Port ${port}…`, `Switching to Port ${port}…`);
+ msg.textContent = T(`正在切换至 Port ${port} 并重启设备…`, `Switching to Port ${port} and restarting…`);
  try {
-  await api('/api/v1/hid/port', 'POST', { port });
+  const res = await api('/api/v1/hid/port', 'POST', { port });
+  logUI(`USB 端口已保存为 Port ${port}，等待设备重启上线…`, `USB port saved as Port ${port}; waiting for device restart…`);
+  if (res?.restarting !== false) {
+   st.lastSys = null;
+   await new Promise((resolve) => setTimeout(resolve, 1200));
+  }
   const deadline = Date.now() + 30000;
   while (st.lastSys?.usb_port !== port && Date.now() < deadline) {
-   await new Promise(resolve => setTimeout(resolve, 500));
+   await pollStatus();
+   if (st.lastSys?.usb_port === port) break;
+   await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  msg.textContent = st.lastSys?.usb_port === port
-   ? T(`Port ${port} 已启用`, `Port ${port} is active`)
-   : T('设置已保存，等待设备重新上线', 'Port saved; waiting for the device to reconnect');
+  if (st.lastSys?.usb_port === port) {
+   msg.textContent = T(`Port ${port} 已启用`, `Port ${port} is active`);
+   logUI(`USB Port ${port} 切换完成并已重新上线`, `USB Port ${port} is now active`);
+  } else {
+   msg.textContent = T('设置已保存，等待设备重新上线', 'Port saved; waiting for the device to reconnect');
+  }
  } catch (e) {
-  msg.textContent = T(`切换请求未确认（${e.message}）`, `Port change unconfirmed (${e.message})`);
+  msg.textContent = T(`切换失败: ${e.message}`, `Port switch failed: ${e.message}`);
+  logUI(`切换 USB Port ${port} 失败: ${e.message}`, `Failed to switch USB Port ${port}: ${e.message}`, 'err');
  } finally {
   st.usbPortBusy = false;
   renderUsbView();
@@ -567,7 +585,16 @@ async function changeUsbPort(port) {
 for (const button of usbPortButtons) {
  button.onclick = () => changeUsbPort(Number(button.dataset.usbPort));
 }
-$('pill-usb').onclick = () => $('tel-sec-usb-port').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+$('pill-usb').onclick = () => {
+ const sec = $('tel-sec-usb-port');
+ if (!sec) return;
+ sec.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+ const card = sec.closest?.('.card');
+ if (card) {
+  card.classList.add('hi-flash');
+  setTimeout(() => card.classList.remove('hi-flash'), 1800);
+ }
+};
 const fwLvl = (s) => /^\s*E\s*\(/.test(s) ? 'err' : /^\s*W\s*\(/.test(s) ? 'warn' : /^\s*I\s*\(/.test(s) ? 'info' : 'dim';
 const matchLog = (e) => st.filter === 'UI' ? e.src === 'UI' : st.filter === 'WARN+ERR' ? (e.lv === 'warn' || e.lv === 'err') : true;
 function mkLogRow(e) {

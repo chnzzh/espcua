@@ -117,7 +117,10 @@ Motherboard front-panel pins must be connected via galvanic isolation circuits (
 | **PWR_LED** | Power LED (+ / -) | **GPIO 22** | Input | Optocoupler / Resistor divider (3.3V safe) |
 | **HDD_LED** | HDD Activity LED | **GPIO 23** | Input | Optocoupler / Resistor divider (3.3V safe) |
 
-> **USB Pin & Header Note**: On ESP32-P4, `GPIO 24/25` are dedicated to the internal USB-Serial-JTAG PHY (used for flashing, logs, and interactive Wi-Fi CLI) and `GPIO 26/27` map to the secondary USB 1.1 Full-Speed OTG PHY, while the primary USB OTG 2.0 PHY (`port=1`) connects to the onboard USB-A port and its parallel breakout header pins (`D+`, `D-`, `GND` — recommended with a 3-wire USB-to-DuPont data cable leaving `+5V` disconnected). Keep ATX/expansion wiring on `GPIO 20–23` to avoid USB conflicts.
+> **Dual USB HID Port Selection (`Port 1` vs. `Port 2`)**: ESP32-P4 provides two independent USB OTG controllers, selectable in NVS from the Web Console (`USB Port`), REST API (`POST /api/v1/hid/port`), USB-C serial CLI (`usb port 1|2`), or Kconfig (`CONFIG_KVM_USB_HID_SIDE_HEADER`):
+> - **`Port 1` *(default)***: Primary **USB OTG 2.0** controller routed to the onboard **USB-A port** and its parallel `D+`/`D-`/`GND` header pads (recommended with a 3-wire USB-to-DuPont data cable leaving `+5V` disconnected).
+> - **`Port 2`**: Secondary **USB OTG 1.1 Full-Speed** controller routed to side header **`GPIO 26` (`D-`) / `GPIO 27` (`D+`)** (`GND` shared with board ground).
+> - `GPIO 24/25` are dedicated to the internal `USB-Serial-JTAG` PHY on the USB-C port (used for flashing, logs, and interactive CLI). Keep ATX/expansion wiring on `GPIO 20–23` to avoid USB conflicts.
 
 ---
 
@@ -201,6 +204,7 @@ ESPCUA requires **no hardcoded credentials** to get online:
    wifi add <ssid> [password]  Save/update a Wi-Fi profile in NVS without switching
    wifi list | del <ssid> | clear
    wifi ap on | off | direct   Toggle provisioning portal or persistent routerless Direct AP
+   usb port [1|2]              Show or switch USB HID port (1=USB-A, 2=GPIO26/27)
    reboot                      Restart ESP32-P4 firmware
    ```
 
@@ -213,7 +217,7 @@ Open `http://espcua.local/` (or `http://<ESP32-P4-IP>/`) in any desktop or mobil
 - **Live MJPEG Viewport, Runtime EDID & Quality Controls**: Streams hardware-encoded video from `/api/v1/stream` with snapshot fallback, live EDID profile switcher (`720p` / `1080p30` / `1080p50` / `1024x768`), live JPEG quality slider (`15..95`), HDMI HPD hotplug & USB HID re-attach buttons, Fit / `1:1` scaling, and fullscreen mode.
 - **Low-Latency Binary WebSocket HID (`/ws/hid`)**: Streams real-time absolute/relative mouse motion, wheel scroll, drag, and raw keyboard scancodes over binary WebSocket frames with automatic REST fallback and stuck-key auto-release on disconnect; includes one-click BIOS/OS shortcuts (`Esc`, `Tab`, `Enter`, `Del`, `F2`, `F10`, `F11`, `F12`, `Win`, `Alt+F4`, `Ctrl+Alt+Del`) and bulk ASCII paste.
 - **Wi-Fi & Network Drawer**: Scan nearby APs, switch or save up to 5 NVS Wi-Fi networks, launch the Captive Portal, or toggle routerless Direct AP mode directly from the browser.
-- **ATX Power Controls & Telemetry**: Power On, Short Press, Force Shutdown (5s hold), Power Cycle, and Reset (with confirmation dialogs), plus live `PWR_LED`/`HDD_LED` sense, S3 sleep detection, HDMI/TC358743 signal lock, FPS, encode latency, PSRAM/SRAM heap, and incremental firmware log streaming (`GET /api/v1/logs`).
+- **ATX Power Controls, USB Port Selection & Telemetry**: Power On, Short Press, Force Shutdown (5s hold), Power Cycle, and Reset (with confirmation dialogs), persistent NVS USB HID controller switching (`Port 1` onboard USB-A vs. `Port 2` `GPIO 26/27` Full-Speed OTG header), plus live `PWR_LED`/`HDD_LED` sense, S3 sleep detection, HDMI/TC358743 signal lock, FPS, encode latency, PSRAM/SRAM heap, and incremental firmware log streaming (`GET /api/v1/logs`).
 
 ---
 
@@ -367,27 +371,38 @@ Base URL: `http://espcua.local` (or `http://<ESP32-P4-IP>`, `http://192.168.4.1`
        -d '{"mode": "absolute", "action": "click", "x": 640, "y": 360, "screen_width": 1280, "screen_height": 720, "button": "left"}'
   ```
 
-### 7. Low-Latency Binary WebSocket HID
+### 7. USB HID Port Selection
+- **Endpoint**: `POST /api/v1/hid/port`
+- **Payload**: `{"port": 1 | 2}` (`1` = onboard USB-A / USB OTG 2.0, `2` = `GPIO 26/27` side header / USB OTG 1.1 Full-Speed)
+- **Behavior**: Persists the selected USB HID controller port in NVS (`kvm_usb/port`), returns `{"status": "ok", "usb_port": <1|2>, "restarting": <bool>}`, and asynchronously restarts the firmware if the active port changed.
+- **Example**:
+  ```bash
+  curl -X POST http://espcua.local/api/v1/hid/port \
+       -H "Content-Type: application/json" \
+       -d '{"port": 2}'
+  ```
+
+### 8. Low-Latency Binary WebSocket HID
 - **Endpoint**: `WS /ws/hid`
 - **Binary Frame Formats** (automatically releases held keys/buttons if socket closes):
   - `0x01` (8 bytes): Absolute mouse `[0x01, buttons, x_lo, x_hi, y_lo, y_hi, wheel_i8, pan_i8]` (`0..32767`)
   - `0x02` (6 bytes): Relative mouse `[0x02, buttons, dx_i8, dy_i8, wheel_i8, pan_i8]`
   - `0x03` (9 bytes): Raw 6KRO keyboard `[0x03, modifiers, k0, k1, k2, k3, k4, k5]`
 
-### 8. Wi-Fi & Direct AP Management
+### 9. Wi-Fi & Direct AP Management
 - **Endpoints**:
   - `GET /api/v1/network/wifi`: Current STA/AP status, `mdns_host`, connection test state, and saved NVS profiles (passwords masked).
   - `GET /api/v1/network/wifi/scan`: Nearby AP list (`ssid`, `rssi`, `channel`, `open`, `authmode`).
   - `POST /api/v1/network/wifi`: Actions `connect` (`ssid`, optional `password`, `save`), `add` (`ssid`, `password`), `delete` (`ssid`), `clear`, `direct_ap` (`enable: bool`), `ap_portal`.
 
-### 9. ATX Power & Reset Control
+### 10. ATX Power & Reset Control
 - **Endpoints**:
   - `GET /api/v1/atx/status`: Returns `connected`, `power_state` (`"on"` | `"off"` | `"sleep"` | `"disconnected"`), `pwr_led`, `hdd_led`, `uptime_seconds`.
   - `POST /api/v1/atx/power`: `{"action": "on" | "off" | "click" | "hold" | "cycle"}`
   - `POST /api/v1/atx/reset`: `{"action": "pulse", "duration_ms": 500}`
 
-### 10. System Telemetry, Logs & Web Console
-- `GET /api/v1/system/status`: Heap (`free_heap`, `free_psram`, `free_internal_heap`), `uptime_sec`, `usb_mounted`, `leds`, and `wifi` summary.
+### 11. System Telemetry, Logs & Web Console
+- `GET /api/v1/system/status`: Heap (`free_heap`, `free_psram`, `free_internal_heap`), `uptime_sec`, `usb_port` (`1` or `2`), `usb_mounted`, `leds`, and `wifi` summary.
 - `GET /api/v1/logs?since=<seq>`: Incremental ring-buffer logs (`next_seq`, `dropped`, `logs`).
 - `GET /`: Embedded single-page Web KVM Management Console.
 
