@@ -21,6 +21,16 @@ menu "ESP32-P4 IP-KVM Configuration"
     endmenu
 
     menu "Hardware Pin Configuration"
+        config KVM_USB_HID_SIDE_HEADER
+            bool "Default to USB HID Port 2"
+            depends on IDF_TARGET_ESP32P4
+            default n
+            help
+                Select Port 2 on first boot, before a port has been saved.
+                Port 2 uses full-speed USB OTG on GPIO26/GPIO27. Port 1
+                uses the high-speed OTG controller. The web console can
+                save either port for subsequent boots.
+
         config KVM_I2C_SDA_PIN
             int "C790 I2C SDA GPIO"
             default 7

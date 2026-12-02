@@ -48,6 +48,17 @@ typedef struct {
  */
 esp_err_t usb_hid_init(void);
 
+typedef enum {
+    USB_HID_PORT_USB_A = 1,
+    USB_HID_PORT_SIDE_HEADER = 2,
+} usb_hid_port_t;
+
+/** Get the port selected for this boot. */
+usb_hid_port_t usb_hid_get_port(void);
+
+/** Save the port to use at the next boot. */
+esp_err_t usb_hid_save_port(usb_hid_port_t port);
+
 /**
  * @brief Send a momentary key press (down, delay, up).
  *

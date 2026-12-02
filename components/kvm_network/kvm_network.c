@@ -1,5 +1,6 @@
 #include "kvm_network.h"
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <errno.h>
@@ -1199,6 +1200,7 @@ static esp_err_t system_status_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(resp, "free_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(resp, "free_internal_heap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(resp, "uptime_sec", (uint32_t)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(resp, "usb_port", usb_hid_get_port());
     cJSON_AddBoolToObject(resp, "usb_mounted", usb_hid_is_mounted());
     cJSON *j_leds = cJSON_CreateObject();
     cJSON_AddBoolToObject(j_leds, "num_lock", leds.num_lock);
@@ -1223,6 +1225,53 @@ static esp_err_t system_status_handler(httpd_req_t *req)
     }
 
     return send_json_resp(req, resp, 200);
+}
+
+static esp_err_t usb_port_post_handler(httpd_req_t *req)
+{
+    const char json_type[] = "application/json";
+    const size_t json_type_len = sizeof(json_type) - 1;
+    char content_type[64];
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+        strncasecmp(content_type, json_type, json_type_len) != 0 ||
+        (content_type[json_type_len] != '\0' && content_type[json_type_len] != ';')) {
+        return send_json_err(req, 400, "Expected application/json");
+    }
+
+    char *body = read_request_body(req);
+    if (!body) {
+        return send_json_err(req, 400, "Missing request body");
+    }
+    cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
+    free(body);
+    const cJSON *j_port = cJSON_GetObjectItemCaseSensitive(root, "port");
+    if (!cJSON_IsNumber(j_port) ||
+        (j_port->valuedouble != USB_HID_PORT_USB_A && j_port->valuedouble != USB_HID_PORT_SIDE_HEADER)) {
+        cJSON_Delete(root);
+        return send_json_err(req, 400, "USB port must be 1 or 2");
+    }
+    const usb_hid_port_t port = (usb_hid_port_t)j_port->valueint;
+    cJSON_Delete(root);
+
+    const bool restarting = port != usb_hid_get_port();
+    cJSON *resp = cJSON_CreateObject();
+    if (!resp) {
+        return httpd_resp_send_500(req);
+    }
+    const esp_err_t ret = usb_hid_save_port(port);
+    if (ret != ESP_OK) {
+        cJSON_Delete(resp);
+        return send_json_err(req, 500, esp_err_to_name(ret));
+    }
+    cJSON_AddStringToObject(resp, "status", "ok");
+    cJSON_AddNumberToObject(resp, "usb_port", port);
+    cJSON_AddBoolToObject(resp, "restarting", restarting);
+    const esp_err_t reply = send_json_resp(req, resp, 200);
+    if (restarting) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
+    return reply;
 }
 
 // -----------------------------------------------------------------------------
@@ -1822,6 +1871,13 @@ esp_err_t kvm_server_start(uint16_t port)
         .handler = system_status_handler
     };
     httpd_register_uri_handler(s_server, &uri_sys_status);
+
+    const httpd_uri_t uri_usb_port = {
+        .uri = "/api/v1/hid/port",
+        .method = HTTP_POST,
+        .handler = usb_port_post_handler
+    };
+    httpd_register_uri_handler(s_server, &uri_usb_port);
 
     const httpd_uri_t uri_logs = {
         .uri = "/api/v1/logs",

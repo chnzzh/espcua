@@ -114,7 +114,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 <div class="row">
  <span class="pill" id="pill-conn"><span class="dot" id="dot-conn"></span><span id="txt-conn">连接检测中...</span></span>
  <span class="pill" id="pill-wifi" style="cursor:pointer" title="点击跳转至无线网络设置">Wi-Fi: --</span>
- <span class="pill" id="pill-usb">USB: --</span>
+ <button type="button" class="pill" id="pill-usb" style="cursor:pointer" title="打开 USB 端口设置">USB: --</button>
  <span class="pill" id="pill-atx">ATX: --</span>
  <span class="pill" id="pill-video">HDMI: --</span>
  <span class="pill" id="pill-fps">-- FPS</span>
@@ -328,6 +328,13 @@ button,input,textarea,select{font:inherit;color:inherit}
  <b id="tel-lbl-psram">空闲 PSRAM</b><span id="st-psram">--</span>
  <b id="tel-lbl-iram">内部 SRAM</b><span id="st-iram">--</span>
  </div>
+  <div class="slbl" style="margin-top:12px" id="tel-sec-usb-port">USB 端口</div>
+  <div class="row" role="group" aria-labelledby="tel-sec-usb-port">
+   <button type="button" class="btn sm" data-usb-port="1" aria-pressed="false" disabled>Port 1</button>
+   <button type="button" class="btn sm" data-usb-port="2" aria-pressed="false" disabled>Port 2</button>
+   <span class="sub" id="usb-port-note">切换后会重启设备</span>
+  </div>
+  <div class="sub" id="usb-port-message" aria-live="polite"></div>
  </div>
  </div>
 </aside>
@@ -349,6 +356,7 @@ const st = {
  lang: initLang(),
  mode: 'stream', fit: true, kbd: true, hover: true,
  streamErr: false, streamRetryCnt: 0, streamRetryTs: 0, noSigSince: 0, usbMounted: null, usbWarnTs: 0, hidErrTs: 0,
+ usbPortBusy: false,
  kbdBusy: 0, ledTs: 0, capsDownSeen: false, capsDownMod: false,
  detW: 0, detH: 0, lastW: 0, lastH: 0, snapTid: null, hoverTs: 0, drag: null,
  ws: null, wsTid: null, wsDrag: false, wsPendingUp: false, btnMask: 0, pendMove: null, moveRaf: 0, httpMouseBusy: false,
@@ -490,8 +498,17 @@ const fmtDur = (sec) => {
 };
 const fmtMem = (b) => (typeof b === 'number' && isFinite(b) && b >= 0)
  ? (b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : (b / 1024).toFixed(1) + ' KB') : '--';
+const usbPortButtons = [...document.querySelectorAll('[data-usb-port]')];
 function renderUsbView() {
  const su = $('st-usb'), pu = $('pill-usb');
+ const port = st.lastSys?.usb_port;
+ const hasPort = port === 1 || port === 2;
+ for (const button of usbPortButtons) {
+  const active = Number(button.dataset.usbPort) === port;
+  button.classList.toggle('active', active);
+  button.setAttribute('aria-pressed', String(active));
+  button.disabled = !hasPort || active || st.usbPortBusy;
+ }
  if (typeof st.usbMounted !== 'boolean') {
   su.textContent = '--';
   su.className = '';
@@ -500,9 +517,10 @@ function renderUsbView() {
   return;
  }
  const m = st.usbMounted;
- su.textContent = m ? T('已挂载', 'Mounted') : T('未连接主机', 'Unplugged');
+ const mountText = m ? T('已挂载', 'Mounted') : T('未连接主机', 'Unplugged');
+ su.textContent = hasPort ? `Port ${port} · ${mountText}` : mountText;
  su.className = m ? 'lv-info' : 'lv-warn';
- pu.textContent = m ? T('USB: 已连接', 'USB: Mounted') : T('USB: 未接主机', 'USB: Unplugged');
+ pu.textContent = hasPort ? `USB: Port ${port}` : `USB: ${mountText}`;
  pu.className = 'pill ' + (m ? 'ok' : 'warn');
 }
 function setUsbMounted(m) {
@@ -524,6 +542,32 @@ async function api(url, method = 'GET', body = null, ms = 4000) {
   return await r.json();
  } finally { clearTimeout(t); }
 }
+async function changeUsbPort(port) {
+ if (st.usbPortBusy || st.lastSys?.usb_port === port) return;
+ st.usbPortBusy = true;
+ renderUsbView();
+ const msg = $('usb-port-message');
+ msg.textContent = T(`正在切换至 Port ${port}…`, `Switching to Port ${port}…`);
+ try {
+  await api('/api/v1/hid/port', 'POST', { port });
+  const deadline = Date.now() + 30000;
+  while (st.lastSys?.usb_port !== port && Date.now() < deadline) {
+   await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  msg.textContent = st.lastSys?.usb_port === port
+   ? T(`Port ${port} 已启用`, `Port ${port} is active`)
+   : T('设置已保存，等待设备重新上线', 'Port saved; waiting for the device to reconnect');
+ } catch (e) {
+  msg.textContent = T(`切换请求未确认（${e.message}）`, `Port change unconfirmed (${e.message})`);
+ } finally {
+  st.usbPortBusy = false;
+  renderUsbView();
+ }
+}
+for (const button of usbPortButtons) {
+ button.onclick = () => changeUsbPort(Number(button.dataset.usbPort));
+}
+$('pill-usb').onclick = () => $('tel-sec-usb-port').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 const fwLvl = (s) => /^\s*E\s*\(/.test(s) ? 'err' : /^\s*W\s*\(/.test(s) ? 'warn' : /^\s*I\s*\(/.test(s) ? 'info' : 'dim';
 const matchLog = (e) => st.filter === 'UI' ? e.src === 'UI' : st.filter === 'WARN+ERR' ? (e.lv === 'warn' || e.lv === 'err') : true;
 function mkLogRow(e) {
@@ -1784,6 +1828,7 @@ function applyLang() {
  $('btn-lang').textContent = T('EN', '中文');
  $('btn-lang').title = T('切换为英文', 'Switch to Chinese');
  $('pill-wifi').title = T('点击跳转至无线网络设置', 'Jump to Wi-Fi & Hotspot settings');
+ $('pill-usb').title = T('打开 USB 端口设置', 'Go to USB port controls');
  $('btn-mode-stream').textContent = T('实时流', 'Stream');
  $('btn-mode-stream').title = T('切换至实时视频流 (/api/v1/stream)', 'Switch to live MJPEG stream (/api/v1/stream)');
  $('btn-mode-snap').textContent = T('快照', 'Snapshot');
@@ -1876,6 +1921,8 @@ function applyLang() {
  $('tel-lbl-heap').textContent = T('空闲总内存', 'Free Heap');
  $('tel-lbl-psram').textContent = T('空闲 PSRAM', 'Free PSRAM');
  $('tel-lbl-iram').textContent = T('内部 SRAM', 'Internal SRAM');
+ $('tel-sec-usb-port').textContent = T('USB 端口', 'USB Port');
+ $('usb-port-note').textContent = T('切换后会重启设备', 'Changing ports restarts the device');
  renderConnView();
  renderSysView();
  renderAtxView();
